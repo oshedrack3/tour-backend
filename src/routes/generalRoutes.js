@@ -2416,6 +2416,7 @@ async function recalculateHistoricalRatingsRoute(
 }
 
 
+
 async function endSeasonRatingsRoute(
   request,
   env,
@@ -2429,7 +2430,7 @@ async function endSeasonRatingsRoute(
       status: 405
     });
   }
-  
+
   if (user?.role !== "admin") {
     return Response.json({
       success: false,
@@ -2438,18 +2439,18 @@ async function endSeasonRatingsRoute(
       status: 403
     });
   }
-  
+
   let seasonKey;
   let registered = false;
   let step = "validate_request";
-  
+
   try {
     const body = await request.json();
-    
+
     seasonKey = String(
       body.seasonKey || ""
     ).trim();
-    
+
     if (!seasonKey || seasonKey.length > 100) {
       return Response.json({
         success: false,
@@ -2458,10 +2459,10 @@ async function endSeasonRatingsRoute(
         status: 400
       });
     }
-    
-    step = "check_uncompleted_admin_tournaments";
-    
-    const uncompletedTournament = await env.DB
+
+    step = "check_main_league_completion";
+
+    const mainLeague = await env.DB
       .prepare(`
         SELECT
           id,
@@ -2470,29 +2471,44 @@ async function endSeasonRatingsRoute(
           season_status
         FROM tournaments
         WHERE admin_uid = ?
-          AND season_status != 'completed'
+          AND competition_id = ?
+          AND season = ?
         LIMIT 1
       `)
-      .bind(user.id)
+      .bind(
+        user.id,
+        "724ec974-f388-47f3-b288-7cdd6bdbd715",
+        seasonKey
+      )
       .first();
-    
-    if (uncompletedTournament) {
+
+    if (!mainLeague) {
       return Response.json({
         success: false,
-        message: "Season ratings cannot be reset while you own a tournament that has not been completed.",
+        message: "No main league tournament was found for this season.",
+        seasonKey
+      }, {
+        status: 404
+      });
+    }
+
+    if (mainLeague.season_status !== "completed") {
+      return Response.json({
+        success: false,
+        message: "The season cannot end until its main league tournament has been completed.",
         tournament: {
-          id: uncompletedTournament.id,
-          name: uncompletedTournament.name,
-          season: uncompletedTournament.season,
-          status: uncompletedTournament.season_status
+          id: mainLeague.id,
+          name: mainLeague.name,
+          season: mainLeague.season,
+          status: mainLeague.season_status
         }
       }, {
         status: 409
       });
     }
-    
+
     step = "check_existing_reset";
-    
+
     const existing = await env.DB
       .prepare(`
         SELECT
@@ -2503,7 +2519,7 @@ async function endSeasonRatingsRoute(
       `)
       .bind(seasonKey)
       .first();
-    
+
     if (
       existing &&
       existing.status !== "failed"
@@ -2511,16 +2527,17 @@ async function endSeasonRatingsRoute(
       return Response.json({
         success: false,
         message: existing.status === "completed" ?
-          "This season has already been processed." : "This season-ending operation is already running.",
+          "This season has already been processed." :
+          "This season-ending operation is already running.",
         seasonKey,
         status: existing.status
       }, {
         status: 409
       });
     }
-    
+
     step = "register_reset";
-    
+
     if (existing?.status === "failed") {
       const retry = await env.DB
         .prepare(`
@@ -2538,7 +2555,7 @@ async function endSeasonRatingsRoute(
           seasonKey
         )
         .run();
-      
+
       if (retry.meta?.changes !== 1) {
         return Response.json({
           success: false,
@@ -2562,7 +2579,7 @@ async function endSeasonRatingsRoute(
           Date.now()
         )
         .run();
-      
+
       if (inserted.meta?.changes !== 1) {
         return Response.json({
           success: false,
@@ -2572,20 +2589,20 @@ async function endSeasonRatingsRoute(
         });
       }
     }
-    
+
     registered = true;
-    
+
     step = "save_highest_ratings";
-    
+
     const saveHighestRatings = env.DB
       .prepare(`
         UPDATE users
         SET highest_rating = rating
         WHERE rating > COALESCE(highest_rating, 1500)
       `);
-    
+
     step = "save_highest_ranks";
-    
+
     const saveHighestRanks = env.DB
       .prepare(`
         WITH ranked_users AS (
@@ -2614,25 +2631,25 @@ async function endSeasonRatingsRoute(
             ) < highest_rank
           )
       `);
-    
+
     step = "reset_current_ratings";
-    
+
     const resetCurrentRatings = env.DB
       .prepare(`
         UPDATE users
         SET rating = 1500
       `);
-    
+
     step = "apply_season_end_updates";
-    
+
     await env.DB.batch([
       saveHighestRatings,
       saveHighestRanks,
       resetCurrentRatings
     ]);
-    
+
     step = "mark_completed";
-    
+
     const completed = await env.DB
       .prepare(`
         UPDATE rating_season_resets
@@ -2651,28 +2668,36 @@ async function endSeasonRatingsRoute(
         seasonKey
       )
       .run();
-    
+
     if (completed.meta?.changes !== 1) {
       throw new Error(
         "Ratings were reset, but the season reset could not be marked completed."
       );
     }
-    
+
+    const usersUpdated = await env.DB
+      .prepare(`
+        SELECT COUNT(*) AS total
+        FROM users
+      `)
+      .first();
+
     return Response.json({
       success: true,
       message: "Season ended successfully. Higher ratings and improved career-best ranks were saved, and current ratings were reset to 1500.",
       seasonKey,
       initialRating: 1500,
-      usersUpdated: completed.meta?.changes,
+      usersUpdated: usersUpdated.total,
       ratingsReset: true
     });
+
   } catch (error) {
     console.error(
       "Season-ending rating reset error:",
       step,
       error
     );
-    
+
     if (registered && seasonKey) {
       try {
         await env.DB
@@ -2685,9 +2710,8 @@ async function endSeasonRatingsRoute(
           .bind(seasonKey)
           .run();
       } catch (ignored) {}
-      
     }
-    
+
     return Response.json({
       success: false,
       step,
