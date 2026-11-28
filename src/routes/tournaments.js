@@ -6861,6 +6861,7 @@ async function updateSubmissionDeadlineRoute(
   }
 }
 
+
 async function importTournamentPlayersRoute(
   request,
   env,
@@ -6874,7 +6875,7 @@ async function importTournamentPlayersRoute(
         tournamentId,
         user.id
       );
-    
+
     if (!targetTournament) {
       return Response.json({
         success: false,
@@ -6883,7 +6884,7 @@ async function importTournamentPlayersRoute(
         status: 404
       });
     }
-    
+
     if (targetTournament.admin_uid !== user.id) {
       return Response.json({
         success: false,
@@ -6892,17 +6893,17 @@ async function importTournamentPlayersRoute(
         status: 403
       });
     }
-    
+
     const body =
       await request
-      .json()
-      .catch(() => ({}));
-    
+        .json()
+        .catch(() => ({}));
+
     const sourceTournamentId =
       String(
         body.source_tournament_id || ""
       ).trim();
-    
+
     if (!sourceTournamentId) {
       return Response.json({
         success: false,
@@ -6911,7 +6912,7 @@ async function importTournamentPlayersRoute(
         status: 400
       });
     }
-    
+
     if (
       sourceTournamentId ===
       tournamentId
@@ -6923,14 +6924,14 @@ async function importTournamentPlayersRoute(
         status: 400
       });
     }
-    
+
     const sourceTournament =
       await getTournamentForUser(
         env.DB,
         sourceTournamentId,
         user.id
       );
-    
+
     if (!sourceTournament) {
       return Response.json({
         success: false,
@@ -6939,7 +6940,7 @@ async function importTournamentPlayersRoute(
         status: 404
       });
     }
-    
+
     if (sourceTournament.admin_uid !== user.id) {
       return Response.json({
         success: false,
@@ -6948,27 +6949,67 @@ async function importTournamentPlayersRoute(
         status: 403
       });
     }
-    
+
+    let selectedTeamIds = null;
+
+    if (
+      Object.prototype.hasOwnProperty.call(
+        body,
+        "team_ids"
+      )
+    ) {
+      if (
+        !Array.isArray(body.team_ids) ||
+        body.team_ids.length === 0
+      ) {
+        return Response.json({
+          success: false,
+          message: "Select at least one team to import."
+        }, {
+          status: 400
+        });
+      }
+
+      selectedTeamIds = [
+        ...new Set(
+          body.team_ids.map(
+            id => String(id).trim()
+          )
+        )
+      ];
+
+      if (selectedTeamIds.some(id => !id)) {
+        return Response.json({
+          success: false,
+          message: "Invalid team selection."
+        }, {
+          status: 400
+        });
+      }
+    }
+
     const players =
       await importTournamentPlayers(
         env.DB,
         sourceTournamentId,
-        tournamentId
+        tournamentId,
+        selectedTeamIds
       );
-    
+
     return Response.json({
       success: true,
       message: players.length ?
-        `${players.length} team${players.length === 1 ? "" : "s"} imported successfully.` : "No new teams to import.",
+        `${players.length} team${players.length === 1 ? "" : "s"} registered in the destination tournament.` :
+        "No new teams to import.",
       players
     });
-    
+
   } catch (error) {
     console.error(
       "Import tournament players error:",
       error
     );
-    
+
     return Response.json({
       success: false,
       message: error.message ||
@@ -6978,6 +7019,7 @@ async function importTournamentPlayersRoute(
     });
   }
 }
+
 
 async function getImportableTournamentsRoute(
   env,

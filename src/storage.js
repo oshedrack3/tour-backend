@@ -2529,70 +2529,95 @@ export async function createTournamentPlayersBatch(
   
   return players;
 }
+
 export async function importTournamentPlayers(
   db,
   sourceTournamentId,
-  newTournamentId
+  newTournamentId,
+  selectedTeamIds = null
 ) {
   const sourcePlayers =
     await getTournamentPlayers(
       db,
       sourceTournamentId
     );
-  
+
   if (!sourcePlayers.length) {
     return [];
   }
-  
+
+  let playersToConsider = sourcePlayers;
+
+  if (selectedTeamIds !== null) {
+    const selectedIds = new Set(
+      selectedTeamIds.map(id => String(id))
+    );
+
+    const availableIds = new Set(
+      sourcePlayers.map(player => String(player.team_id))
+    );
+
+    const invalidIds = [...selectedIds].filter(
+      id => !availableIds.has(id)
+    );
+
+    if (invalidIds.length) {
+      throw new Error(
+        "One or more selected teams are not registered in the source tournament."
+      );
+    }
+
+    playersToConsider = sourcePlayers.filter(
+      player => selectedIds.has(String(player.team_id))
+    );
+  }
+
   const existingPlayers =
     await getTournamentPlayers(
       db,
       newTournamentId
     );
-  
-  const existingTeamIds =
-    new Set(
-      existingPlayers.map(
-        player =>
-        String(player.team_id)
-      )
-    );
-  
+
+  const existingTeamIds = new Set(
+    existingPlayers.map(
+      player => String(player.team_id)
+    )
+  );
+
   const playersToImport =
-    sourcePlayers.filter(
+    playersToConsider.filter(
       player =>
-      !existingTeamIds.has(
-        String(player.team_id)
-      )
+        !existingTeamIds.has(
+          String(player.team_id)
+        )
     );
-  
+
   if (!playersToImport.length) {
     return [];
   }
-  
+
   const now = Date.now();
-  
-  const newPlayers =
-    playersToImport.map(
-      player => ({
-        id: crypto.randomUUID(),
-        tournament_id: newTournamentId,
-        user_id: player.user_id,
-        team_id: player.team_id,
-        status: "accepted",
-        invited_at: null,
-        joined_at: now,
-        responded_at: now,
-        has_new_invitation: 0,
-        invitation_count: 1
-      })
-    );
-  
+
+  const newPlayers = playersToImport.map(
+    player => ({
+      id: crypto.randomUUID(),
+      tournament_id: newTournamentId,
+      user_id: player.user_id,
+      team_id: player.team_id,
+      status: "accepted",
+      invited_at: null,
+      joined_at: now,
+      responded_at: now,
+      has_new_invitation: 0,
+      invitation_count: 1
+    })
+  );
+
   await createTournamentPlayersBatch(
     db,
     newPlayers
   );
-  
+
   return await getTournamentPlayers(
     db,
     newTournamentId
