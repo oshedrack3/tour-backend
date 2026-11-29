@@ -6348,6 +6348,7 @@ async function processKnockoutResult(
   };
 }
 
+
 async function prepareThirdPlaceMatch(
   db,
   tournamentId,
@@ -6375,10 +6376,10 @@ async function prepareThirdPlaceMatch(
       tournamentId,
       completedRound
     ).all();
-  
+
   const semifinalMatches =
     semifinalResult.results || [];
-  
+
   if (
     semifinalMatches.length !== 2 &&
     semifinalMatches.length !== 4
@@ -6388,37 +6389,58 @@ async function prepareThirdPlaceMatch(
       reason: "Invalid semifinal match count."
     };
   }
-  
+
   const slots = [
     ...new Set(
       semifinalMatches.map(
-        item =>
-        Number(item.slot)
+        item => Number(item.slot)
       )
     )
-  ];
-  
-  if (
-    slots.length !== 2
-  ) {
+  ].sort((a, b) => a - b);
+
+  if (slots.length !== 2) {
     return {
       prepared: false,
       reason: "Both semifinal ties are not available."
     };
   }
-  
-  const losers = [];
-  
+
+  const thirdPlace =
+    await db.prepare(`
+      SELECT
+        id,
+        home_team_id,
+        away_team_id
+      FROM matches
+      WHERE tournament_id = ?
+      AND match_type = 'third_place'
+      LIMIT 1
+    `).bind(
+      tournamentId
+    ).first();
+
+  if (!thirdPlace) {
+    return {
+      prepared: false,
+      reason: "Third-place match was not generated."
+    };
+  }
+
+  const assignments = [];
+
   for (
-    const slot of slots
+    let i = 0;
+    i < slots.length;
+    i++
   ) {
+    const slot = slots[i];
+
     const tie =
       semifinalMatches.filter(
         item =>
-        Number(item.slot) ===
-        slot
+          Number(item.slot) === slot
       );
-    
+
     if (
       tie.length !== 1 &&
       tie.length !== 2
@@ -6428,87 +6450,104 @@ async function prepareThirdPlaceMatch(
         reason: "Invalid semifinal tie."
       };
     }
-    
+
     if (
       tie.some(
         item =>
-        Number(item.played) !== 1
+          Number(item.played) !== 1
       )
     ) {
-      return {
-        prepared: false,
-        reason: "Both semifinal ties are not completed."
-      };
+      continue;
     }
-    
-    let winnerTeamId =
-      null;
-    
+
+    let winnerTeamId = null;
+    let teamA = null;
+    let teamB = null;
+
     if (tie.length === 2) {
       const leg1 =
         tie.find(
           item =>
-          Number(item.leg) === 1
+            Number(item.leg) === 1
         );
-      
+
       const leg2 =
         tie.find(
           item =>
-          Number(item.leg) === 2
+            Number(item.leg) === 2
         );
-      
+
       if (
         !leg1 ||
-        !leg2
+        !leg2 ||
+        !leg1.home_team_id ||
+        !leg1.away_team_id
       ) {
         return {
           prepared: false,
           reason: "Invalid semifinal legs."
         };
       }
-      
-      const teamA =
-        leg1.home_team_id;
-      
-      const teamB =
-        leg1.away_team_id;
-      
-      let teamAScore = 0;
-      let teamBScore = 0;
-      
+
+      teamA = leg1.home_team_id;
+      teamB = leg1.away_team_id;
+
       if (
-        leg1.home_team_id === teamA
+        ![
+          leg2.home_team_id,
+          leg2.away_team_id
+        ].includes(teamA) ||
+        ![
+          leg2.home_team_id,
+          leg2.away_team_id
+        ].includes(teamB)
       ) {
-        teamAScore +=
-          Number(leg1.home_score) || 0;
-        
-        teamBScore +=
-          Number(leg1.away_score) || 0;
-      }
-      
-      if (
-        leg2.home_team_id === teamA
-      ) {
-        teamAScore +=
-          Number(leg2.home_score) || 0;
-        
-        teamBScore +=
-          Number(leg2.away_score) || 0;
-      } else if (
-        leg2.away_team_id === teamA
-      ) {
-        teamAScore +=
-          Number(leg2.away_score) || 0;
-        
-        teamBScore +=
-          Number(leg2.home_score) || 0;
-      } else {
         return {
           prepared: false,
           reason: "Semifinal second leg has incorrect teams."
         };
       }
-      
+
+      const leg1HomeScore =
+        Number(leg1.home_score);
+
+      const leg1AwayScore =
+        Number(leg1.away_score);
+
+      const leg2HomeScore =
+        Number(leg2.home_score);
+
+      const leg2AwayScore =
+        Number(leg2.away_score);
+
+      if (
+        !Number.isInteger(leg1HomeScore) ||
+        !Number.isInteger(leg1AwayScore) ||
+        !Number.isInteger(leg2HomeScore) ||
+        !Number.isInteger(leg2AwayScore)
+      ) {
+        return {
+          prepared: false,
+          reason: "Invalid semifinal aggregate scores."
+        };
+      }
+
+      let teamAScore =
+        leg1HomeScore;
+
+      let teamBScore =
+        leg1AwayScore;
+
+      if (
+        leg2.home_team_id === teamA
+      ) {
+        teamAScore += leg2HomeScore;
+        teamBScore += leg2AwayScore;
+      } else {
+        teamAScore += leg2AwayScore;
+        teamBScore += leg2HomeScore;
+      }
+
       if (
         teamAScore === teamBScore
       ) {
@@ -6517,123 +6556,137 @@ async function prepareThirdPlaceMatch(
           reason: "A semifinal aggregate score is tied."
         };
       }
-      
+
       winnerTeamId =
         teamAScore > teamBScore ?
         teamA :
         teamB;
-      
+
     } else {
-      const semifinal =
-        tie[0];
-      
+      const semifinal = tie[0];
+
       if (
-        Number(semifinal.home_score) ===
-        Number(semifinal.away_score)
+        !semifinal.home_team_id ||
+        !semifinal.away_team_id
+      ) {
+        return {
+          prepared: false,
+          reason: "Semifinal teams are not assigned."
+        };
+      }
+
+      const homeScore =
+        Number(semifinal.home_score);
+
+      const awayScore =
+        Number(semifinal.away_score);
+
+      if (
+        !Number.isInteger(homeScore) ||
+        !Number.isInteger(awayScore)
+      ) {
+        return {
+          prepared: false,
+          reason: "Invalid semifinal score."
+        };
+      }
+
+      if (
+        homeScore === awayScore
       ) {
         return {
           prepared: false,
           reason: "A semifinal is tied."
         };
       }
-      
+
+      teamA = semifinal.home_team_id;
+      teamB = semifinal.away_team_id;
+
       winnerTeamId =
-        Number(semifinal.home_score) >
-        Number(semifinal.away_score) ?
-        semifinal.home_team_id :
-        semifinal.away_team_id;
+        homeScore > awayScore ?
+        teamA :
+        teamB;
     }
-    
-    const teams =
-      new Set();
-    
-    for (const item of tie) {
-      if (item.home_team_id) {
-        teams.add(
-          item.home_team_id
-        );
-      }
-      
-      if (item.away_team_id) {
-        teams.add(
-          item.away_team_id
-        );
-      }
-    }
-    
-    const loserTeamId = [...teams].find(
-      teamId =>
-      teamId !== winnerTeamId
-    );
-    
-    if (!loserTeamId) {
+
+    const loserTeamId =
+      winnerTeamId === teamA ?
+      teamB :
+      teamA;
+
+    assignments.push({
+      position: i === 0 ? "home" : "away",
+      loserTeamId
+    });
+  }
+
+  const now = Date.now();
+
+  for (const assignment of assignments) {
+    const column =
+      assignment.position === "home" ?
+      "home_team_id" :
+      "away_team_id";
+
+    const existingTeamId =
+      assignment.position === "home" ?
+      thirdPlace.home_team_id :
+      thirdPlace.away_team_id;
+
+    if (
+      existingTeamId &&
+      String(existingTeamId) !==
+      String(assignment.loserTeamId)
+    ) {
       return {
         prepared: false,
-        reason: "Unable to determine semifinal loser."
+        reason: "Third-place position already contains another team."
       };
     }
-    
-    losers.push(
-      loserTeamId
+
+    if (!existingTeamId) {
+      await db.prepare(`
+        UPDATE matches
+        SET
+          ${column} = ?,
+          updated_at = ?
+        WHERE id = ?
+        AND ${column} IS NULL
+      `).bind(
+        assignment.loserTeamId,
+        now,
+        thirdPlace.id
+      ).run();
+
+      if (assignment.position === "home") {
+        thirdPlace.home_team_id =
+          assignment.loserTeamId;
+      } else {
+        thirdPlace.away_team_id =
+          assignment.loserTeamId;
+      }
+    }
+  }
+
+  const bothAssigned =
+    Boolean(
+      thirdPlace.home_team_id &&
+      thirdPlace.away_team_id
     );
-  }
-  
-  if (
-    losers.length !== 2
-  ) {
-    return {
-      prepared: false,
-      reason: "Both semifinal losers are required."
-    };
-  }
-  
-  const thirdPlace =
-    await db.prepare(`
-      SELECT *
-      FROM matches
-      WHERE tournament_id = ?
-      AND match_type = 'third_place'
-      LIMIT 1
-    `).bind(
-      tournamentId
-    ).first();
-  
-  if (!thirdPlace) {
-    return {
-      prepared: false,
-      reason: "Third-place match was not generated."
-    };
-  }
-  
-  if (
-    thirdPlace.home_team_id &&
-    thirdPlace.away_team_id
-  ) {
-    return {
-      prepared: false,
-      alreadyPrepared: true
-    };
-  }
-  
-  await db.prepare(`
-    UPDATE matches
-    SET
-      home_team_id = ?,
-      away_team_id = ?,
-      updated_at = ?
-    WHERE id = ?
-  `).bind(
-    losers[0],
-    losers[1],
-    Date.now(),
-    thirdPlace.id
-  ).run();
-  
+
+  const atLeastOneAssigned =
+    Boolean(
+      thirdPlace.home_team_id ||
+      thirdPlace.away_team_id
+    );
+
   return {
-    prepared: true,
+    prepared: atLeastOneAssigned,
+    complete: bothAssigned,
+    waitingForOtherSemifinal: !bothAssigned,
     thirdPlaceMatchId: thirdPlace.id,
-    homeTeamId: losers[0],
-    awayTeamId: losers[1]
+    homeTeamId: thirdPlace.home_team_id || null,
+    awayTeamId: thirdPlace.away_team_id || null
   };
 }
 
