@@ -7423,6 +7423,22 @@ async function updateTournamentRoute(
         JSON.stringify(body.settings);
     }
     if (
+  body.prize_money !== undefined ||
+  body.prizeMoney !== undefined
+) {
+  const prizeMoney =
+    body.prize_money ??
+    body.prizeMoney;
+
+  updates.prize_money =
+    prizeMoney === null ||
+    prizeMoney === "" ?
+    null :
+    typeof prizeMoney === "string" ?
+    prizeMoney :
+    JSON.stringify(prizeMoney);
+}
+    if (
       body.access_type !== undefined ||
       body.accessType !== undefined
     ) {

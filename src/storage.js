@@ -340,6 +340,17 @@ export async function updateTournament(
       JSON.stringify(updates.settings)
     );
   }
+  if (updates.prize_money !== undefined) {
+  fields.push("prize_money = ?");
+  values.push(
+    updates.prize_money === null ||
+    updates.prize_money === "" ?
+    null :
+    typeof updates.prize_money === "string" ?
+    updates.prize_money :
+    JSON.stringify(updates.prize_money)
+  );
+}
   if (
     updates.access_type !== undefined
   ) {
