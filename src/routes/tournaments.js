@@ -168,6 +168,7 @@ if (isGuest && !guestAllowed) {
       pathname.split("/")[2];
     
     return await deleteTournamentRoute(
+      request,
       env,
       tournamentId,
       user
@@ -1449,6 +1450,20 @@ async function generateFixturesRoute(
   user
 ) {
   try {
+    const authorizationKey =
+  request.headers.get("X-Admin-Authorization-Key");
+
+if (
+  !env.ADMIN_AUTHORIZATION_KEY ||
+  authorizationKey !== env.ADMIN_AUTHORIZATION_KEY
+) {
+  return Response.json({
+    success: false,
+    message: "Invalid or missing authorization key."
+  }, {
+    status: 403
+  });
+}
     const tournament =
       await getTournamentForUser(
         env.DB,
@@ -3938,89 +3953,90 @@ async function reviewMatchSubmissionRoute(
 }
 
 async function deleteTournamentRoute(
+  request,
   env,
   tournamentId,
   user
 ) {
   try {
-    const tournament =
-      await getTournament(
-        env.DB,
-        tournamentId
-      );
-    
-    if (!tournament) {
-      return Response.json(
-      {
-        success: false,
-        message: "Tournament not found."
-      },
-      {
-        status: 404
-      });
-    }
-    
+    const deleteKey = request.headers.get("X-Admin-Delete-Key");
+
     if (
-      user.role !== "admin" ||
-      String(tournament.admin_uid) !==
-      String(user.id)
+      !env.ADMIN_DELETE_KEY ||
+      deleteKey !== env.ADMIN_DELETE_KEY
     ) {
       return Response.json(
-      {
-        success: false,
-        message: "Access denied."
-      },
-      {
-        status: 403
-      });
+        {
+          success: false,
+          message: "Invalid or missing admin deletion key."
+        },
+        { status: 403 }
+      );
     }
-    
-    await deleteTournament(
+
+    const tournament = await getTournament(
       env.DB,
       tournamentId
     );
-    
+
+    if (!tournament) {
+      return Response.json(
+        {
+          success: false,
+          message: "Tournament not found."
+        },
+        { status: 404 }
+      );
+    }
+
+    if (
+      user.role !== "admin" ||
+      String(tournament.admin_uid) !== String(user.id)
+    ) {
+      return Response.json(
+        {
+          success: false,
+          message: "Access denied."
+        },
+        { status: 403 }
+      );
+    }
+
+    await deleteTournament(env.DB, tournamentId);
+
     if (tournament.competition_id) {
       await env.DB
         .prepare(`
           UPDATE competitions
           SET
-            tournament_count =
-              CASE
-                WHEN tournament_count > 0
-                THEN tournament_count - 1
-                ELSE 0
-              END,
+            tournament_count = CASE
+              WHEN tournament_count > 0
+              THEN tournament_count - 1
+              ELSE 0
+            END,
             updated_at = ?
           WHERE id = ?
         `)
-        .bind(
-          Date.now(),
-          tournament.competition_id
-        )
+        .bind(Date.now(), tournament.competition_id)
         .run();
     }
-    
+
     return Response.json({
       success: true,
       message: "Tournament deleted successfully."
     });
-    
+
   } catch (error) {
-    console.error(
-      "Delete tournament error:",
-      error
-    );
-    
+    console.error("Delete tournament error:", error);
+
     return Response.json(
-    {
-      success: false,
-      message: error.message ||
-        "Failed to delete tournament."
-    },
-    {
-      status: 500
-    });
+      {
+        success: false,
+        message: error.message ||
+          "Failed to delete tournament."
+      },
+      { status: 500 }
+    );
   }
 }
 
