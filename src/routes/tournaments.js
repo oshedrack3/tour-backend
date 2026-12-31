@@ -2620,6 +2620,18 @@ async function joinTournamentRoute(
         status: 404
       });
     }
+    if (
+  String(tournament.registration_status || "")
+    .toLowerCase() !== "open"
+) {
+  return Response.json({
+    success: false,
+    message: "Season registration is currently closed. You cannot join this tournament."
+  }, {
+    status: 403
+  });
+}
+
     const payment = await env.DB
       .prepare(`
         SELECT id
